@@ -61,22 +61,25 @@ model Customer {
 }
 
 model Restaurant {
-  id     String @id @default(uuid())
-  userId String @unique
-  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  id        String @id @default(uuid())
+  userId    String @unique
+  latitude  Float?
+  longitude Float?
 
+  user   User    @relation(fields: [userId], references: [id], onDelete: Cascade)
   orders Order[]
 }
 
 model Rider {
-  id        String   @id @default(uuid())
-  userId    String   @unique
-  capacity  Int      @default(2)
-  isOnline  Boolean  @default(false)
+  id         String   @id @default(uuid())
+  userId     String   @unique
+  capacity   Int      @default(2)
+  isOnline   Boolean  @default(false)
   lastSeenAt DateTime?
-  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-  offers       RiderOffer[]
-  assignments  DeliveryAssignment[]
+
+  user        User                 @relation(fields: [userId], references: [id], onDelete: Cascade)
+  offers      RiderOffer[]
+  assignments DeliveryAssignment[]
 }
 
 model Order {

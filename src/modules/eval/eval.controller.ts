@@ -77,21 +77,26 @@ export async function createActors(req: Request, res: Response) {
       }
 
       for (let i = 0; i < restaurants; i++) {
-        const user = await tx.user.create({
-          data: {
-            email: `eval-restaurant-${crypto.randomUUID()}@tomato.test`,
-            passwordHash,
-            role: Role.RESTAURANT,
-            restaurant: { create: {} }
-          },
-          include: { restaurant: true }
-        });
-
-        createdRestaurants.push({
-          id: user.restaurant!.id,
-          token: generateToken(user.id, user.role)
-        });
+  const user = await tx.user.create({
+    data: {
+      email: `eval-restaurant-${crypto.randomUUID()}@tomato.test`,
+      passwordHash,
+      role: Role.RESTAURANT,
+      restaurant: {
+        create: {
+          latitude: near.lat,
+          longitude: near.lng
+        }
       }
+    },
+    include: { restaurant: true }
+  });
+
+  createdRestaurants.push({
+    id: user.restaurant!.id,
+    token: generateToken(user.id, user.role)
+  });
+}
 
       for (let i = 0; i < customers; i++) {
         const user = await tx.user.create({

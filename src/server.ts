@@ -3,6 +3,16 @@ import app from "./app";
 import { prisma } from "./config/db";
 import { redis } from "./config/redis";
 import { markInactiveRidersOffline } from "./jobs/riderOffline.job";
+import { dispatchWorker } from "./modules/dispatch/dispatch.worker";
+import { offerExpiryWorker } from "./modules/dispatch/offer-expiry.worker";
+
+offerExpiryWorker.on("ready", () => {
+  console.log("Offer expiry worker is ready");
+});
+
+dispatchWorker.on("ready", () => {
+  console.log("Dispatch worker is ready");
+});
 
 const PORT = process.env.PORT || 4000;
 
