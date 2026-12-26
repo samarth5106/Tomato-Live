@@ -3,7 +3,7 @@ import cors from "cors";
 import helmet from "helmet";
 import authRoutes from "./modules/auth/auth.routes";
 import evalRoutes from "./modules/eval/eval.routes";
-
+import riderRoutes from "./modules/riders/rider.routes";
 
 
 
@@ -17,6 +17,8 @@ app.use("/api/eval", evalRoutes);
 
 
 app.use("/api/auth", authRoutes);
+
+app.use("/api/riders", riderRoutes);
 
 app.get("/health", (req, res) => {
   res.json({
