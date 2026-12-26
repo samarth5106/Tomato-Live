@@ -4,6 +4,7 @@ import { createHash } from "crypto";
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { prisma } from "../../config/db";
+import { dispatchQueue } from "../../queues/dispatch.queue";
 
 const orderSchema = z.object({
   restaurantId: z.string().uuid(),
@@ -276,6 +277,20 @@ export async function updateOrderStatus(req: Request, res: Response) {
         message: "Order status has already changed. Please refresh."
       });
     }
+    if (status === "READY") {
+  await dispatchQueue.add(
+    "dispatch-order",
+    { orderId },
+    {
+      jobId: `dispatch-${orderId}`,
+      attempts: 3,
+      backoff: {
+        type: "exponential",
+        delay: 2000
+      }
+    }
+  );
+}
 
     return res.status(200).json({
       success: true,
@@ -292,4 +307,39 @@ export async function updateOrderStatus(req: Request, res: Response) {
     });
   }
 }
+
+export const getOrder = async (req: Request, res: Response) => {
+  try {
+    const orderId = String(req.params.id);
+
+    const order = await prisma.order.findUnique({
+      where: { id: orderId },
+      include: {
+        assignment: {
+          include: {
+            rider: true
+          }
+        }
+      }
+    });
+
+    if (!order) {
+      return res.status(404).json({
+        message: "Order not found"
+      });
+    }
+
+    return res.status(200).json({
+      id: order.id,
+      status: order.status,
+      total: Number(order.total),
+      rider_id: order.assignment?.riderId ?? null
+    });
+  } catch (error) {
+    console.error("Get order error:", error);
+    return res.status(500).json({
+      message: "Internal server error"
+    });
+  }
+};
 
