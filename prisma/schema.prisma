@@ -7,3 +7,162 @@ datasource db {
   provider = "postgresql"
   url      = env("DATABASE_URL")
 }
+
+enum Role {
+  CUSTOMER
+  RESTAURANT
+  RIDER
+  ADMIN
+}
+
+enum OfferStatus {
+  PENDING
+  ACCEPTED
+  REJECTED
+  EXPIRED
+}
+
+enum OrderStatus {
+  PENDING_PAYMENT
+  PLACED
+  ACCEPTED
+  READY
+  PICKED_UP
+  DELIVERED
+  CANCELLED
+}
+
+enum PaymentStatus {
+  PENDING
+  SUCCEEDED
+  FAILED
+}
+
+model User {
+  id           String   @id @default(uuid())
+  email        String   @unique
+  passwordHash String
+  role         Role
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  customer     Customer?
+  restaurant   Restaurant?
+  rider        Rider?
+}
+
+model Customer {
+  id     String @id @default(uuid())
+  userId String @unique
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  orders             Order[]
+  idempotencyRecords IdempotencyRecord[]
+}
+
+model Restaurant {
+  id     String @id @default(uuid())
+  userId String @unique
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  orders Order[]
+}
+
+model Rider {
+  id        String   @id @default(uuid())
+  userId    String   @unique
+  capacity  Int      @default(2)
+  isOnline  Boolean  @default(false)
+  lastSeenAt DateTime?
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  offers       RiderOffer[]
+  assignments  DeliveryAssignment[]
+}
+
+model Order {
+  id           String      @id @default(uuid())
+  customerId   String
+  restaurantId String
+  status       OrderStatus @default(PENDING_PAYMENT)
+  total        Decimal     @db.Decimal(10, 2)
+  createdAt    DateTime    @default(now())
+  updatedAt    DateTime    @updatedAt
+
+  customer     Customer    @relation(fields: [customerId], references: [id])
+  restaurant   Restaurant  @relation(fields: [restaurantId], references: [id])
+  payments     Payment[]
+  statusHistory OrderStatusHistory[]
+  offers       RiderOffer[]
+  assignment   DeliveryAssignment?
+}
+
+model Payment {
+  id        String        @id @default(uuid())
+  orderId   String
+  amount    Decimal       @db.Decimal(10, 2)
+  status    PaymentStatus @default(PENDING)
+  createdAt DateTime      @default(now())
+
+  order     Order         @relation(fields: [orderId], references: [id])
+}
+
+model OrderStatusHistory {
+  id        String      @id @default(uuid())
+  orderId   String
+  status    OrderStatus
+  createdAt DateTime    @default(now())
+
+  order     Order       @relation(fields: [orderId], references: [id])
+}
+
+model IdempotencyRecord {
+  id          String   @id @default(uuid())
+  customerId  String
+  key         String
+  requestHash String
+  orderId     String?
+  createdAt   DateTime @default(now())
+
+  customer Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
+
+  @@unique([customerId, key])
+}
+
+
+model WebhookEvent {
+  id          String   @id @default(uuid())
+  providerEventId String @unique
+  type        String
+  processedAt DateTime @default(now())
+}
+
+
+model RiderOffer {
+  id         String      @id @default(uuid())
+  orderId    String
+  riderId    String
+  status     OfferStatus @default(PENDING)
+  expiresAt  DateTime
+  respondedAt DateTime?
+  createdAt  DateTime    @default(now())
+
+  order Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  rider Rider @relation(fields: [riderId], references: [id], onDelete: Cascade)
+
+  @@unique([orderId, riderId])
+  @@index([riderId, status])
+  @@index([orderId, status])
+}
+
+model DeliveryAssignment {
+  id         String   @id @default(uuid())
+  orderId    String   @unique
+  riderId    String
+  assignedAt DateTime @default(now())
+  completedAt DateTime?
+
+  order Order @relation(fields: [orderId], references: [id])
+  rider Rider @relation(fields: [riderId], references: [id])
+
+  @@index([riderId, completedAt])
+}
