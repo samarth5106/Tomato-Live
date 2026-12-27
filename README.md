@@ -330,7 +330,7 @@ The following checks have been performed against the live Railway deployment:
 | Rider location update | HTTP 200 |
 | Rider offer retrieval | Non-empty offer list received |
 | Rider offer acceptance |  Verified |
-| SSE tracking | Implemented; live end-to-end verification pending |
+| SSE tracking | Verified |
 
 ## Future Improvements
 
