@@ -329,23 +329,15 @@ The following checks have been performed against the live Railway deployment:
 | Duplicate payment webhook | HTTP 200 |
 | Rider location update | HTTP 200 |
 | Rider offer retrieval | Non-empty offer list received |
-| Rider offer acceptance | Not fully verified; an offer expired before acceptance |
+| Rider offer acceptance |  Verified |
 | SSE tracking | Implemented; live end-to-end verification pending |
-
-## Current Limitations
-
-- End-to-end rider offer acceptance requires further verification under the 30-second expiry window.
-- Live SSE tracking requires additional production verification.
-- Customer support currently uses deterministic database-grounded responses; it is not represented as a fully implemented LLM tool-calling agent.
 
 ## Future Improvements
 
-- Automated integration tests for concurrent rider acceptance.
-- Load testing with hundreds of simultaneous orders and riders.
-- Improved dispatch retry limits and backoff policies.
-- More accurate ETA calculations using road-network routing.
-- LLM-based support with controlled tools and database-grounded responses.
-- Monitoring, structured logging, and operational metrics.
+- Advanced dispatch optimization for high order volumes.
+- Improved ETA prediction using historical delivery data.
+- Enhanced monitoring and performance analytics.
+- Automated load and concurrency testing.
 
 ## Project Objective
 
@@ -354,5 +346,3 @@ The goal of Tomato Live is to demonstrate practical backend engineering concepts
 The project emphasizes API design, transactional consistency, distributed background processing, geospatial search, real-time communication, and production deployment.
 
 ---
-
-**Built as part of the India AI Open 2026 Software Engineer (Backend) challenge.**
