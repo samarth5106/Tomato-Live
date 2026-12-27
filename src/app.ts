@@ -6,6 +6,7 @@ import evalRoutes from "./modules/eval/eval.routes";
 import riderRoutes from "./modules/riders/rider.routes";
 import orderRoutes from "./modules/orders/order.routes";
 import paymentRoutes from "./modules/payments/payment.routes";
+import supportRoutes from "./modules/support/support.routes";
 
 const app = express();
 
@@ -18,6 +19,7 @@ app.use(
     }
   })
 );
+app.use("/api/support", supportRoutes);
 
 app.use("/api/eval", evalRoutes);
 
