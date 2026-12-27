@@ -244,8 +244,8 @@ Rider offers have a 30-second validity window. Expired offers are processed asyn
 ### Clone the Repository
 
 ```bash
-git clone YOUR_GITHUB_REPOSITORY_URL
-cd TomatoLive
+git clone https://github.com/samarth5106/Tomato-Live.git
+cd Tomato-Live
 ```
 
 ### Install Dependencies
