@@ -55,6 +55,8 @@ model Customer {
   id     String @id @default(uuid())
   userId String @unique
   user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  latitude  Float?
+  longitude Float?
 
   orders             Order[]
   idempotencyRecords IdempotencyRecord[]

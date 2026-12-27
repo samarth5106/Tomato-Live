@@ -98,22 +98,27 @@ export async function createActors(req: Request, res: Response) {
   });
 }
 
-      for (let i = 0; i < customers; i++) {
-        const user = await tx.user.create({
-          data: {
-            email: `eval-customer-${crypto.randomUUID()}@tomato.test`,
-            passwordHash,
-            role: Role.CUSTOMER,
-            customer: { create: {} }
-          },
-          include: { customer: true }
-        });
-
-        createdCustomers.push({
-          id: user.customer!.id,
-          token: generateToken(user.id, user.role)
-        });
+     for (let i = 0; i < customers; i++) {
+  const user = await tx.user.create({
+    data: {
+      email: `eval-customer-${crypto.randomUUID()}@tomato.test`,
+      passwordHash,
+      role: Role.CUSTOMER,
+      customer: {
+        create: {
+          latitude: near.lat,
+          longitude: near.lng
+        }
       }
+    },
+    include: { customer: true }
+  });
+
+  createdCustomers.push({
+    id: user.customer!.id,
+    token: generateToken(user.id, user.role)
+  });
+}
 
       return {
         createdRiders,
