@@ -7,8 +7,10 @@ import {
 } from "./order.controller";
 import { authenticate } from "../../middleware/auth.middleware";
 import { authorize } from "../../middleware/role.middleware";
+import { trackOrder } from "../tracking/tracking.controller";
 
 const router = Router();
+router.get("/:id/track", authenticate, trackOrder);
 
 router.get(
   "/:id",

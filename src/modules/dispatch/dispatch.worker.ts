@@ -1,8 +1,8 @@
 
-import { Worker } from "bullmq";
+import { Worker, Queue } from "bullmq";
 import Redis from "ioredis";
 import { prisma } from "../../config/db";
-import { Queue } from "bullmq";
+import { dispatchQueue } from "../../queues/dispatch.queue";
 
 const connection = new Redis(
   process.env.REDIS_URL || "redis://localhost:6379",
@@ -12,6 +12,24 @@ const connection = new Redis(
 );
 
 const offerExpiryQueue = new Queue("offer-expiry", { connection });
+
+const scheduleDispatchRetry = async (orderId: string) => {
+  await dispatchQueue.add(
+    "dispatch-order",
+    { orderId },
+    {
+      delay: 15000,
+      jobId: `dispatch-retry-${orderId}-${Date.now()}`,
+      attempts: 3,
+      backoff: {
+        type: "exponential",
+        delay: 2000
+      }
+    }
+  );
+
+  console.log(`Dispatch retry scheduled for order ${orderId}`);
+};
 
 export const dispatchWorker = new Worker(
   "dispatch",
@@ -37,20 +55,21 @@ export const dispatchWorker = new Worker(
     }
 
     const nearbyRiderIds = (await connection.geosearch(
-  "riders:locations",
-  "FROMLONLAT",
-  order.restaurant.longitude,
-  order.restaurant.latitude,
-  "BYRADIUS",
-  5,
-  "km",
-  "ASC",
-  "COUNT",
-  20
-)) as string[];
+      "riders:locations",
+      "FROMLONLAT",
+      order.restaurant.longitude,
+      order.restaurant.latitude,
+      "BYRADIUS",
+      5,
+      "km",
+      "ASC",
+      "COUNT",
+      20
+    )) as string[];
 
     if (nearbyRiderIds.length === 0) {
       console.log(`No nearby riders for order ${orderId}`);
+      await scheduleDispatchRetry(orderId);
       return;
     }
 
@@ -78,130 +97,139 @@ export const dispatchWorker = new Worker(
     });
 
     riders.sort((a, b) => {
-      const distanceA = nearbyRiderIds.indexOf(a.id);
-      const distanceB = nearbyRiderIds.indexOf(b.id);
-      return distanceA - distanceB;
+      return nearbyRiderIds.indexOf(a.id) - nearbyRiderIds.indexOf(b.id);
     });
 
-    
-for (const rider of riders) {
-  const offer = await prisma.$transaction(async (tx) => {
-    // Lock the order so only one worker dispatches it at a time.
-    await tx.$queryRaw`
-      SELECT id FROM "Order"
-      WHERE id = ${orderId}
-      FOR UPDATE
-    `;
-
-    const currentOrder = await tx.order.findUnique({
-      where: { id: orderId }
-    });
-
-    if (!currentOrder || currentOrder.status !== "READY") {
-      return null;
+    if (riders.length === 0) {
+      console.log(`No online eligible riders for order ${orderId}`);
+      await scheduleDispatchRetry(orderId);
+      return;
     }
 
-    const assignment = await tx.deliveryAssignment.findUnique({
-      where: { orderId }
-    });
+    let pendingOfferExists = false;
 
-    if (assignment) {
-      return null;
-    }
+    for (const rider of riders) {
+      const offer = await prisma.$transaction(async (tx) => {
+        await tx.$queryRaw`
+          SELECT id FROM "Order"
+          WHERE id = ${orderId}
+          FOR UPDATE
+        `;
 
-    const pendingOffer = await tx.riderOffer.findFirst({
-      where: {
-        orderId,
-        status: "PENDING",
-        expiresAt: { gt: new Date() }
-      }
-    });
+        const currentOrder = await tx.order.findUnique({
+          where: { id: orderId }
+        });
 
-    if (pendingOffer) {
-      return null;
-    }
+        if (!currentOrder || currentOrder.status !== "READY") {
+          return null;
+        }
 
-    // Lock this rider to serialize capacity reservations.
-    await tx.$queryRaw`
-      SELECT id FROM "Rider"
-      WHERE id = ${rider.id}
-      FOR UPDATE
-    `;
+        const assignment = await tx.deliveryAssignment.findUnique({
+          where: { orderId }
+        });
 
-    const currentRider = await tx.rider.findUnique({
-      where: { id: rider.id },
-      include: {
-        assignments: {
-          where: { completedAt: null }
-        },
-        offers: {
+        if (assignment) {
+          return null;
+        }
+
+        const pendingOffer = await tx.riderOffer.findFirst({
           where: {
+            orderId,
             status: "PENDING",
             expiresAt: { gt: new Date() }
           }
+        });
+
+        if (pendingOffer) {
+          pendingOfferExists = true;
+          return null;
         }
-      }
-    });
 
-    if (
-      !currentRider ||
-      !currentRider.isOnline ||
-      !currentRider.lastSeenAt ||
-      currentRider.lastSeenAt.getTime() < Date.now() - 60000
-    ) {
-      return null;
-    }
+        await tx.$queryRaw`
+          SELECT id FROM "Rider"
+          WHERE id = ${rider.id}
+          FOR UPDATE
+        `;
 
-    // Do not offer the same order to this rider twice.
-    const previousOffer = await tx.riderOffer.findUnique({
-      where: {
-        orderId_riderId: {
-          orderId,
-          riderId: rider.id
+        const currentRider = await tx.rider.findUnique({
+          where: { id: rider.id },
+          include: {
+            assignments: {
+              where: { completedAt: null }
+            },
+            offers: {
+              where: {
+                status: "PENDING",
+                expiresAt: { gt: new Date() }
+              }
+            }
+          }
+        });
+
+        if (
+          !currentRider ||
+          !currentRider.isOnline ||
+          !currentRider.lastSeenAt ||
+          currentRider.lastSeenAt.getTime() < Date.now() - 60000
+        ) {
+          return null;
         }
+
+        const previousOffer = await tx.riderOffer.findUnique({
+          where: {
+            orderId_riderId: {
+              orderId,
+              riderId: rider.id
+            }
+          }
+        });
+
+        if (previousOffer) {
+          return null;
+        }
+
+        const occupiedCapacity =
+          currentRider.assignments.length +
+          currentRider.offers.length;
+
+        if (occupiedCapacity >= currentRider.capacity) {
+          return null;
+        }
+
+        return tx.riderOffer.create({
+          data: {
+            orderId,
+            riderId: rider.id,
+            expiresAt: new Date(Date.now() + 30000)
+          }
+        });
+      });
+
+      if (offer) {
+        await offerExpiryQueue.add(
+          "expire-offer",
+          {
+            offerId: offer.id,
+            orderId
+          },
+          {
+            delay: 30000,
+            jobId: `expire-${offer.id}`
+          }
+        );
+
+        console.log(`Offer ${offer.id} sent to rider ${rider.id}`);
+        return;
       }
-    });
 
-    if (previousOffer) {
-      return null;
-    }
-
-    const occupiedCapacity =
-      currentRider.assignments.length +
-      currentRider.offers.length;
-
-    if (occupiedCapacity >= currentRider.capacity) {
-      return null;
-    }
-
-    return tx.riderOffer.create({
-      data: {
-        orderId,
-        riderId: rider.id,
-        expiresAt: new Date(Date.now() + 30000)
+      if (pendingOfferExists) {
+        console.log(`Order ${orderId} already has a pending offer`);
+        return;
       }
-    });
-  });
-
-  if (offer) {
-  await offerExpiryQueue.add(
-    "expire-offer",
-    {
-      offerId: offer.id,
-      orderId
-    },
-    {
-      delay: 30000,
-      jobId: `expire-${offer.id}`
     }
-  );
-
-  console.log(`Offer ${offer.id} sent to rider ${rider.id}`);
-  return;
-}
-}
 
     console.log(`No eligible riders available for order ${orderId}`);
+    await scheduleDispatchRetry(orderId);
   },
   {
     connection,

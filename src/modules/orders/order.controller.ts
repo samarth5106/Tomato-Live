@@ -175,6 +175,7 @@ export async function createOrder(req: Request, res: Response) {
   }
 }
 
+
 export async function updateOrderStatus(req: Request, res: Response) {
   try {
     const orderId = String(req.params.id);
@@ -237,7 +238,6 @@ export async function updateOrderStatus(req: Request, res: Response) {
 
       let allowed = false;
 
-      // Restaurant transitions
       if (
         role === "RESTAURANT" &&
         order.restaurant.userId === userId
@@ -247,7 +247,6 @@ export async function updateOrderStatus(req: Request, res: Response) {
           (order.status === "ACCEPTED" && status === "READY");
       }
 
-      // Customer cancellation
       if (
         role === "CUSTOMER" &&
         order.customer.userId === userId
@@ -257,7 +256,6 @@ export async function updateOrderStatus(req: Request, res: Response) {
           (order.status === "PLACED" && status === "CANCELLED");
       }
 
-      // Assigned rider transitions
       if (
         role === "RIDER" &&
         order.assignment?.rider.userId === userId
@@ -271,18 +269,20 @@ export async function updateOrderStatus(req: Request, res: Response) {
         return { kind: "forbidden" as const };
       }
 
+      const nextStatus = status as
+        | "ACCEPTED"
+        | "READY"
+        | "PICKED_UP"
+        | "DELIVERED"
+        | "CANCELLED";
+
       const updated = await tx.order.updateMany({
         where: {
           id: orderId,
           status: order.status
         },
         data: {
-          status: status as
-            | "ACCEPTED"
-            | "READY"
-            | "PICKED_UP"
-            | "DELIVERED"
-            | "CANCELLED"
+          status: nextStatus
         }
       });
 
@@ -293,14 +293,22 @@ export async function updateOrderStatus(req: Request, res: Response) {
       await tx.orderStatusHistory.create({
         data: {
           orderId,
-          status: status as
-            | "ACCEPTED"
-            | "READY"
-            | "PICKED_UP"
-            | "DELIVERED"
-            | "CANCELLED"
+          status: nextStatus
         }
       });
+
+      // Release rider capacity after successful delivery.
+      if (nextStatus === "DELIVERED") {
+        await tx.deliveryAssignment.updateMany({
+          where: {
+            orderId,
+            completedAt: null
+          },
+          data: {
+            completedAt: new Date()
+          }
+        });
+      }
 
       const updatedOrder = await tx.order.findUnique({
         where: { id: orderId }
@@ -362,6 +370,7 @@ export async function updateOrderStatus(req: Request, res: Response) {
     });
   }
 }
+
 
 export const getOrder = async (req: Request, res: Response) => {
   try {

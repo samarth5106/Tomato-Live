@@ -2,14 +2,17 @@
 import { Request, Response } from "express";
 import { prisma } from "../../config/db";
 import { redis } from "../../config/redis";
+import { dispatchQueue } from "../../queues/dispatch.queue";
+
 
 export async function updateRiderLocation(req: Request, res: Response) {
   try {
     const riderId = String(req.params.id);
     const userId = req.user?.id;
-    const { lat, lng } = req.body ?? {};
 
-    // Validate coordinates
+    const lat = req.body?.lat ?? req.body?.latitude;
+    const lng = req.body?.lng ?? req.body?.longitude;
+
     if (
       typeof lat !== "number" ||
       typeof lng !== "number" ||
@@ -24,12 +27,8 @@ export async function updateRiderLocation(req: Request, res: Response) {
       });
     }
 
-    // Verify that this rider belongs to the authenticated user
     const rider = await prisma.rider.findFirst({
-      where: {
-        id: riderId,
-        userId: userId
-      }
+      where: { id: riderId, userId }
     });
 
     if (!rider) {
@@ -39,15 +38,13 @@ export async function updateRiderLocation(req: Request, res: Response) {
       });
     }
 
-    // Store the latest location in Redis GEO
-    await redis.geoadd(
-      "riders:locations",
-      lng,
-      lat,
-      rider.id
-    );
+    const wasAvailable =
+      rider.isOnline &&
+      rider.lastSeenAt !== null &&
+      Date.now() - rider.lastSeenAt.getTime() <= 60000;
 
-    // Update rider activity in PostgreSQL
+    await redis.geoadd("riders:locations", lng, lat, rider.id);
+
     await prisma.rider.update({
       where: { id: rider.id },
       data: {
@@ -56,13 +53,30 @@ export async function updateRiderLocation(req: Request, res: Response) {
       }
     });
 
+    if (!wasAvailable) {
+      const readyOrders = await prisma.order.findMany({
+        where: {
+          status: "READY",
+          assignment: { is: null }
+        },
+        select: { id: true }
+      });
+
+      for (const order of readyOrders) {
+        await dispatchQueue.add(
+          "dispatch-order",
+          { orderId: order.id },
+          {
+            jobId: `rider-online-${rider.id}-${order.id}-${Date.now()}`
+          }
+        );
+      }
+    }
+
     return res.status(200).json({
       success: true,
       message: "Rider location updated",
-      location: {
-        lat,
-        lng
-      }
+      location: { lat, lng }
     });
   } catch (error) {
     console.error("Update rider location error:", error);
@@ -73,6 +87,7 @@ export async function updateRiderLocation(req: Request, res: Response) {
     });
   }
 }
+
 
 export const getRiderOffers = async (req: Request, res: Response) => {
   try {
@@ -112,6 +127,7 @@ export const getRiderOffers = async (req: Request, res: Response) => {
   }
 };
 
+
 export const acceptRiderOffer = async (req: Request, res: Response) => {
   try {
     const riderId = String(req.params.id);
@@ -134,15 +150,24 @@ export const acceptRiderOffer = async (req: Request, res: Response) => {
         return { error: "Offer not found", status: 404 };
       }
 
+      // Serialize all acceptances for this order.
       await tx.$queryRaw`
         SELECT id FROM "Order"
         WHERE id = ${offer.orderId}
         FOR UPDATE
       `;
 
+      // Serialize capacity checks for this rider.
       await tx.$queryRaw`
         SELECT id FROM "Rider"
         WHERE id = ${riderId}
+        FOR UPDATE
+      `;
+
+      // Lock the offer so expiry and acceptance cannot overwrite each other.
+      await tx.$queryRaw`
+        SELECT id FROM "RiderOffer"
+        WHERE id = ${offerId}
         FOR UPDATE
       `;
 
@@ -155,7 +180,10 @@ export const acceptRiderOffer = async (req: Request, res: Response) => {
         currentOffer.status !== "PENDING" ||
         currentOffer.expiresAt <= new Date()
       ) {
-        return { error: "Offer expired or no longer available", status: 409 };
+        return {
+          error: "Offer expired or no longer available",
+          status: 409
+        };
       }
 
       const order = await tx.order.findUnique({
@@ -163,7 +191,10 @@ export const acceptRiderOffer = async (req: Request, res: Response) => {
       });
 
       if (!order || order.status !== "READY") {
-        return { error: "Order is no longer available", status: 409 };
+        return {
+          error: "Order is no longer available",
+          status: 409
+        };
       }
 
       const existingAssignment = await tx.deliveryAssignment.findUnique({
@@ -171,13 +202,18 @@ export const acceptRiderOffer = async (req: Request, res: Response) => {
       });
 
       if (existingAssignment) {
-        return { error: "Order already assigned", status: 409 };
+        return {
+          error: "Order already assigned",
+          status: 409
+        };
       }
 
       const currentRider = await tx.rider.findUnique({
         where: { id: riderId },
         include: {
-          assignments: { where: { completedAt: null } },
+          assignments: {
+            where: { completedAt: null }
+          },
           offers: {
             where: {
               status: "PENDING",
@@ -187,15 +223,27 @@ export const acceptRiderOffer = async (req: Request, res: Response) => {
         }
       });
 
-      if (!currentRider || !currentRider.isOnline) {
-        return { error: "Rider is offline", status: 409 };
+      if (
+        !currentRider ||
+        !currentRider.isOnline ||
+        !currentRider.lastSeenAt ||
+        Date.now() - currentRider.lastSeenAt.getTime() > 60000
+      ) {
+        return {
+          error: "Rider is offline or location is stale",
+          status: 409
+        };
       }
 
       const occupiedCapacity =
         currentRider.assignments.length + currentRider.offers.length;
 
+      // The accepted offer becomes an assignment, so occupancy stays the same.
       if (occupiedCapacity > currentRider.capacity) {
-        return { error: "Rider capacity exceeded", status: 409 };
+        return {
+          error: "Rider capacity exceeded",
+          status: 409
+        };
       }
 
       const assignment = await tx.deliveryAssignment.create({
@@ -213,6 +261,7 @@ export const acceptRiderOffer = async (req: Request, res: Response) => {
         }
       });
 
+      // Invalidate competing offers for this order.
       await tx.riderOffer.updateMany({
         where: {
           orderId: offer.orderId,
@@ -240,6 +289,9 @@ export const acceptRiderOffer = async (req: Request, res: Response) => {
     });
   } catch (error) {
     console.error("Accept rider offer error:", error);
-    return res.status(500).json({ message: "Internal server error" });
+
+    return res.status(500).json({
+      message: "Internal server error"
+    });
   }
 };

@@ -1,3 +1,4 @@
+
 import { Worker } from "bullmq";
 import Redis from "ioredis";
 import { prisma } from "../../config/db";
@@ -14,27 +15,19 @@ export const offerExpiryWorker = new Worker(
     const { offerId, orderId } = job.data;
 
     const expired = await prisma.$transaction(async (tx) => {
-      const offer = await tx.riderOffer.findUnique({
-        where: { id: offerId }
-      });
-
-      if (!offer || offer.status !== "PENDING") {
-        return false;
-      }
-
-      if (offer.expiresAt > new Date()) {
-        return false;
-      }
-
-      await tx.riderOffer.update({
-        where: { id: offerId },
+      const updated = await tx.riderOffer.updateMany({
+        where: {
+          id: offerId,
+          status: "PENDING",
+          expiresAt: { lte: new Date() }
+        },
         data: {
           status: "EXPIRED",
           respondedAt: new Date()
         }
       });
 
-      return true;
+      return updated.count === 1;
     });
 
     if (expired) {
@@ -44,7 +37,10 @@ export const offerExpiryWorker = new Worker(
         {
           jobId: `retry-${offerId}`,
           attempts: 3,
-          backoff: { type: "exponential", delay: 2000 }
+          backoff: {
+            type: "exponential",
+            delay: 2000
+          }
         }
       );
 
