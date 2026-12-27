@@ -117,7 +117,6 @@ export async function createOrder(req: Request, res: Response) {
         order
       });
     } catch (error) {
-      // Another request may have already used this key.
       if (
         error instanceof Prisma.PrismaClientKnownRequestError &&
         error.code === "P2002"
@@ -176,7 +175,6 @@ export async function createOrder(req: Request, res: Response) {
   }
 }
 
-
 export async function updateOrderStatus(req: Request, res: Response) {
   try {
     const orderId = String(req.params.id);
@@ -198,106 +196,163 @@ export async function updateOrderStatus(req: Request, res: Response) {
       });
     }
 
-    const order = await prisma.order.findUnique({
-      where: { id: orderId },
-      include: {
-        customer: {
-          select: { userId: true }
-        },
-        restaurant: {
-          select: { userId: true }
-        }
-      }
-    });
+    const validStatuses = [
+      "ACCEPTED",
+      "READY",
+      "PICKED_UP",
+      "DELIVERED",
+      "CANCELLED"
+    ];
 
-    if (!order) {
-      return res.status(404).json({
+    if (!validStatuses.includes(status)) {
+      return res.status(400).json({
         success: false,
-        message: "Order not found"
-      });
-    }
-
-    let allowed = false;
-
-    if (
-      role === "RESTAURANT" &&
-      order.restaurant.userId === userId
-    ) {
-      allowed =
-        (order.status === "PLACED" && status === "ACCEPTED") ||
-        (order.status === "ACCEPTED" && status === "READY");
-    }
-
-    if (
-      role === "CUSTOMER" &&
-      order.customer.userId === userId
-    ) {
-      allowed =
-        (order.status === "PENDING_PAYMENT" && status === "CANCELLED") ||
-        (order.status === "PLACED" && status === "CANCELLED");
-    }
-
-    if (!allowed) {
-      return res.status(403).json({
-        success: false,
-        message: "This status transition is not permitted"
+        message: "Invalid order status"
       });
     }
 
     const result = await prisma.$transaction(async (tx) => {
+      const order = await tx.order.findUnique({
+        where: { id: orderId },
+        include: {
+          customer: {
+            select: { userId: true }
+          },
+          restaurant: {
+            select: { userId: true }
+          },
+          assignment: {
+            include: {
+              rider: {
+                select: { userId: true }
+              }
+            }
+          }
+        }
+      });
+
+      if (!order) {
+        return { kind: "not_found" as const };
+      }
+
+      let allowed = false;
+
+      // Restaurant transitions
+      if (
+        role === "RESTAURANT" &&
+        order.restaurant.userId === userId
+      ) {
+        allowed =
+          (order.status === "PLACED" && status === "ACCEPTED") ||
+          (order.status === "ACCEPTED" && status === "READY");
+      }
+
+      // Customer cancellation
+      if (
+        role === "CUSTOMER" &&
+        order.customer.userId === userId
+      ) {
+        allowed =
+          (order.status === "PENDING_PAYMENT" && status === "CANCELLED") ||
+          (order.status === "PLACED" && status === "CANCELLED");
+      }
+
+      // Assigned rider transitions
+      if (
+        role === "RIDER" &&
+        order.assignment?.rider.userId === userId
+      ) {
+        allowed =
+          (order.status === "READY" && status === "PICKED_UP") ||
+          (order.status === "PICKED_UP" && status === "DELIVERED");
+      }
+
+      if (!allowed) {
+        return { kind: "forbidden" as const };
+      }
+
       const updated = await tx.order.updateMany({
         where: {
           id: orderId,
           status: order.status
         },
         data: {
-          status: status as "ACCEPTED" | "READY" | "CANCELLED"
+          status: status as
+            | "ACCEPTED"
+            | "READY"
+            | "PICKED_UP"
+            | "DELIVERED"
+            | "CANCELLED"
         }
       });
 
       if (updated.count === 0) {
-        return null;
+        return { kind: "conflict" as const };
       }
 
       await tx.orderStatusHistory.create({
         data: {
           orderId,
-          status: status as "ACCEPTED" | "READY" | "CANCELLED"
+          status: status as
+            | "ACCEPTED"
+            | "READY"
+            | "PICKED_UP"
+            | "DELIVERED"
+            | "CANCELLED"
         }
       });
 
-      return tx.order.findUnique({
+      const updatedOrder = await tx.order.findUnique({
         where: { id: orderId }
       });
+
+      return {
+        kind: "updated" as const,
+        order: updatedOrder
+      };
     });
 
-    if (!result) {
+    if (result.kind === "not_found") {
+      return res.status(404).json({
+        success: false,
+        message: "Order not found"
+      });
+    }
+
+    if (result.kind === "forbidden") {
+      return res.status(403).json({
+        success: false,
+        message: "This status transition is not permitted"
+      });
+    }
+
+    if (result.kind === "conflict") {
       return res.status(409).json({
         success: false,
         message: "Order status has already changed. Please refresh."
       });
     }
+
     if (status === "READY") {
-  await dispatchQueue.add(
-    "dispatch-order",
-    { orderId },
-    {
-      jobId: `dispatch-${orderId}`,
-      attempts: 3,
-      backoff: {
-        type: "exponential",
-        delay: 2000
-      }
+      await dispatchQueue.add(
+        "dispatch-order",
+        { orderId },
+        {
+          jobId: `dispatch-${orderId}`,
+          attempts: 3,
+          backoff: {
+            type: "exponential",
+            delay: 2000
+          }
+        }
+      );
     }
-  );
-}
 
     return res.status(200).json({
       success: true,
       message: "Order status updated",
-      order: result
+      order: result.order
     });
-
   } catch (error) {
     console.error("Update order status error:", error);
 
@@ -311,13 +366,32 @@ export async function updateOrderStatus(req: Request, res: Response) {
 export const getOrder = async (req: Request, res: Response) => {
   try {
     const orderId = String(req.params.id);
+    const userId = req.user?.id;
+    const role = req.user?.role;
+
+    if (!userId || !role) {
+      return res.status(401).json({
+        message: "Authentication required"
+      });
+    }
 
     const order = await prisma.order.findUnique({
       where: { id: orderId },
       include: {
+        customer: {
+          select: { userId: true }
+        },
+        restaurant: {
+          select: { userId: true }
+        },
         assignment: {
           include: {
-            rider: true
+            rider: {
+              select: {
+                id: true,
+                userId: true
+              }
+            }
           }
         }
       }
@@ -329,17 +403,29 @@ export const getOrder = async (req: Request, res: Response) => {
       });
     }
 
+    const isAuthorized =
+      role === "ADMIN" ||
+      (role === "CUSTOMER" && order.customer.userId === userId) ||
+      (role === "RESTAURANT" && order.restaurant.userId === userId) ||
+      (role === "RIDER" && order.assignment?.rider.userId === userId);
+
+    if (!isAuthorized) {
+      return res.status(403).json({
+        message: "You cannot access this order"
+      });
+    }
+
     return res.status(200).json({
       id: order.id,
       status: order.status,
       total: Number(order.total),
-      rider_id: order.assignment?.riderId ?? null
+      rider_id: order.assignment?.rider.id ?? null
     });
   } catch (error) {
     console.error("Get order error:", error);
+
     return res.status(500).json({
       message: "Internal server error"
     });
   }
 };
-
